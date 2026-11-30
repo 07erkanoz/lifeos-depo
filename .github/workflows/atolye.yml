@@ -1,0 +1,53 @@
+# Atölye sürümü: Atölye (07erkanoz/kodlama) her gönderimde derlenir ve apk-N sürümüne Linux paketini koyar. Bu iş en
+# yeni apk-N'yi bulur; lifeos-atolye'nin PKGBUILD'inden yeniyse tools/atolye_surum.py PKGBUILD'i (sürüm, kaynak commit,
+# SHA-256) yazar, değişiklik LifeOSLinux'a commit edilir ve "Otomatik yayın" hemen başlatılır: paket birkaç dakikada
+# [lifeos] deposunda olur, Mağaza güncellemeyi bildirir.
+# Başlatan: Atölye'nin apk.yml'si derleme bitince "atolye-surum" olayını gönderir (LIFEOS_DEPO_TOKEN ile); o yoksa
+# ya da kaçarsa 20 dakikada bir denetim yakalar. Kaynağı LifeOSLinux'ta depo/.github/workflows/atolye.yml.
+
+name: Atölye sürümü
+
+on:
+  repository_dispatch:
+    types: [atolye-surum]
+  schedule:
+    - cron: '7,27,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write    # otomatik-yayin.yml'yi başlatmak için
+  contents: read
+
+concurrency:
+  group: atolye-surum
+  cancel-in-progress: false
+
+jobs:
+  denetle:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.LIFEOS_KAYNAK || '07erkanoz/LifeOSLinux' }}
+          ref: main
+          token: ${{ secrets.LIFEOS_KAYNAK_TOKEN }}   # PKGBUILD değişikliğini LifeOSLinux'a koymak için yazma yetkili
+
+      - name: Atölye'nin son sürümü
+        id: surum
+        run: |
+          python3 tools/atolye_surum.py
+          degisen=$(python3 tools/atolye_surum.py --guncelle)
+          echo "paket=$degisen" >> "$GITHUB_OUTPUT"
+
+      - name: Commit et ve yayını başlat
+        if: steps.surum.outputs.paket != ''
+        run: |
+          surum=$(sed -n 's/^pkgver=//p' packaging/lifeos-atolye/PKGBUILD)
+          git config user.name 'LifeOS paketleri'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit -q -m "lifeos-atolye $surum-1: Atölye'nin yeni sürümü (apk-$surum)" -- packaging/lifeos-atolye/PKGBUILD
+          git push
+          # Derleme "Otomatik yayın"da: [lifeos]'tan yeni olan her paketi sırayla derletir (iki iş birbirini iptal etmesin).
+          gh workflow run otomatik-yayin.yml --repo "${{ github.repository }}"
