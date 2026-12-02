@@ -1,0 +1,53 @@
+# Kira Takip sürümü: Kira Takip'in deposu (07erkanoz/emlak) özeldir; bir "v" etiketinde derlenen sürümler
+# https://kiratahsil.com/indir/ altına surum.json ile konur. Bu iş surum.json'u okur; lifeos-kira-takip'in
+# PKGBUILD'inden yeniyse tools/kira_surum.py PKGBUILD'i (sürüm, SHA-256) yazar, değişiklik LifeOSLinux'a commit edilir
+# ve "Otomatik yayın" hemen başlatılır: paket birkaç dakikada [lifeos] deposunda olur, Mağaza güncellemeyi bildirir.
+# Başlatan: Kira Takip'in surum.yml'si yayın bitince "kira-surum" olayını gönderir (LIFEOS_DEPO_TOKEN ile); o yoksa
+# ya da kaçarsa 20 dakikada bir denetim yakalar. Kaynağı LifeOSLinux'ta depo/.github/workflows/kira-takip.yml.
+
+name: Kira Takip sürümü
+
+on:
+  repository_dispatch:
+    types: [kira-surum]
+  schedule:
+    - cron: '12,32,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write    # otomatik-yayin.yml'yi başlatmak için
+  contents: read
+
+concurrency:
+  group: kira-takip-surum
+  cancel-in-progress: false
+
+jobs:
+  denetle:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.LIFEOS_KAYNAK || '07erkanoz/LifeOSLinux' }}
+          ref: main
+          token: ${{ secrets.LIFEOS_KAYNAK_TOKEN }}   # PKGBUILD değişikliğini LifeOSLinux'a koymak için yazma yetkili
+
+      - name: Kira Takip'in son sürümü
+        id: surum
+        run: |
+          python3 tools/kira_surum.py
+          degisen=$(python3 tools/kira_surum.py --guncelle)
+          echo "paket=$degisen" >> "$GITHUB_OUTPUT"
+
+      - name: Commit et ve yayını başlat
+        if: steps.surum.outputs.paket != ''
+        run: |
+          surum=$(sed -n 's/^pkgver=//p' packaging/lifeos-kira-takip/PKGBUILD)
+          git config user.name 'LifeOS paketleri'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit -q -m "lifeos-kira-takip $surum-1: Kira Takip'in yeni sürümü" -- packaging/lifeos-kira-takip/PKGBUILD
+          git push
+          # Derleme "Otomatik yayın"da: [lifeos]'tan yeni olan her paketi sırayla derletir (iki iş birbirini iptal etmesin).
+          gh workflow run otomatik-yayin.yml --repo "${{ github.repository }}"
