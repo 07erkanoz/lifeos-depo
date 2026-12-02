@@ -180,7 +180,9 @@ jobs:
           gh release create "$etiket" --repo "$DEPO" --title "LifeOS ${ozel:+BIOS }ISO $(date -u +%d.%m.%Y)" --prerelease \
             --notes "$notlar" $parcalar "$iso.sha256" $imza
           # Yalnız en yeni ISO kalır, GitHub'da da R2'de de. Eskiler ancak yenisi yayımlandıktan sonra silinir.
-          gh release list --repo "$DEPO" --limit 100 --json tagName -q '.[].tagName' | grep "^$on_ek-[0-9]" | grep -vxF "$etiket" |
+          # Silinecek eski sürüm yoksa (bir türün ilk ISO'su) grep boş döner: pipefail bunu hata saymasın.
+          gh release list --repo "$DEPO" --limit 100 --json tagName -q '.[].tagName' |
+            { grep "^$on_ek-[0-9]" | grep -vxF "$etiket" || true; } |
             while read -r eski; do gh release delete "$eski" --repo "$DEPO" --yes --cleanup-tag; done
           [[ -z $tek ]] || bash "$GITHUB_WORKSPACE/tools/iso_r2.sh" --yalniz "$etiket"
           echo "ISO: https://github.com/$DEPO/releases/tag/$etiket"
