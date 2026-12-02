@@ -9,6 +9,9 @@
 # LifeOS'un kendi paketleri (Calamares, Konsol, anahtar, temalar) imzalı [lifeos] deposundan gelir.
 #
 # Başlatan: `gh workflow run iso.yml --repo 07erkanoz/lifeos-depo -f ref=main` ya da Actions sekmesindeki düğme.
+# Özel durum, UEFI'si olmayan eski bir bilgisayar: `-f tur=bios`. ISO LifeOSLinux'un bios-tek-pc dalından derlenir
+# (ref verilmezse; o dal main'e katılmaz), "bios-iso-…" etiketiyle konur. USB Oluşturucu, lifeos.com.tr ve normal
+# ISO'nun temizliği yalnız "iso-…" etiketlerine bakar: bu ISO onların hiçbirine görünmez, R2'ye de konmaz.
 # Gerekenler: sır LIFEOS_KAYNAK_TOKEN (LifeOSLinux'u okuyabilen token; paketler.yml ile aynı); R2 için sırlar
 # R2_ERISIM_KIMLIGI ve R2_GIZLI_ANAHTAR, değişken R2_HESAP (Cloudflare hesap kimliği). R2 sırları yoksa ISO yalnız
 # GitHub'a konur, eskisi gibi.
@@ -22,6 +25,11 @@ on:
         description: "LifeOSLinux'ta dal ya da etiket"
         required: true
         default: main
+      tur:
+        description: "normal: herkesin ISO'su. bios: UEFI'siz eski bilgisayar için özel ISO (bios-tek-pc dalı)"
+        type: choice
+        options: [normal, bios]
+        default: normal
 
 permissions:
   contents: write   # bu deponun sürümlerine ISO koymak için
@@ -56,7 +64,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ vars.LIFEOS_KAYNAK || '07erkanoz/LifeOSLinux' }}
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.tur == 'bios' && inputs.ref == 'main' && 'bios-tek-pc' || inputs.ref }}
           token: ${{ secrets.LIFEOS_KAYNAK_TOKEN }}
 
       - name: LifeOS anahtarı
@@ -99,6 +107,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ inputs.ref }}
+          TUR: ${{ inputs.tur }}
           ANAHTAR: ${{ secrets.LIFEOS_PAKET_ANAHTARI }}
           PAROLA: ${{ secrets.LIFEOS_PAKET_PAROLASI }}
           R2_HESAP: ${{ vars.R2_HESAP }}
@@ -106,7 +115,9 @@ jobs:
           R2_GIZLI_ANAHTAR: ${{ secrets.R2_GIZLI_ANAHTAR }}
         run: |
           cd /mnt/cikti
-          etiket="iso-$(date -u +%Y%m%d-%H%M)"
+          # bios: its own tag, never "iso-…" (see the top of this file)
+          on_ek=iso; [[ $TUR == bios ]] && on_ek=bios-iso
+          etiket="$on_ek-$(date -u +%Y%m%d-%H%M)"
           iso=$(ls ./*.iso | head -1); iso=${iso#./}
           sha256sum "$iso" > "$iso.sha256"
           # The SHA-256 file is signed with the LifeOS package key; LifeOS USB Oluşturucu checks it against the key
@@ -125,7 +136,7 @@ jobs:
           fi
           # The whole image goes to R2 before GitHub: once the release is out, lifeos.com.tr links its R2 copy.
           tek=
-          if [[ -n $R2_ERISIM_KIMLIGI && -n $R2_GIZLI_ANAHTAR && -n $R2_HESAP ]]; then
+          if [[ $TUR != bios && -n $R2_ERISIM_KIMLIGI && -n $R2_GIZLI_ANAHTAR && -n $R2_HESAP ]]; then
             bash "$GITHUB_WORKSPACE/tools/iso_r2.sh" /mnt/cikti "$etiket"
             tek="https://iso.lifeos.com.tr/$etiket/$iso"
           fi
@@ -145,7 +156,11 @@ jobs:
           else
             secure="Secure Boot kapalı olmalı."
           fi
-          notlar="LifeOS geliştirme ISO'su: kaynak $REF ($kaynak), $(date -u '+%d.%m.%Y %H:%M') UTC.
+          ozel=
+          [[ $TUR == bios ]] && ozel="**Özel ISO: UEFI'si olmayan eski bilgisayarlar için (BIOS/MBR, GRUB).** Yalnız \"Diski sil\" ile kurulur; UEFI'li bilgisayarda normal ISO'yu kullanın. USB Oluşturucu bunu indirmez: Rufus ya da dd ile yazın.
+
+          "
+          notlar="${ozel}LifeOS geliştirme ISO'su: kaynak $REF ($kaynak), $(date -u '+%d.%m.%Y %H:%M') UTC.
 
           **En kolayı:** Windows'ta [LifeOS USB Oluşturucu](https://paket.lifeos.com.tr/usb/LifeOS-USB.exe) en güncel ISO'yu kendisi indirir, birleştirir, denetler ve USB belleğe yazar; aşağıdaki adımlara gerek kalmaz.
 
@@ -162,10 +177,10 @@ jobs:
 
           Çıkan özet \`$iso.sha256\` dosyasındakiyle aynı olmalı. Sonra Rufus ile USB'ye yazın (sorarsa \"DD kipi\").
           $secure"
-          gh release create "$etiket" --repo "$DEPO" --title "LifeOS ISO $(date -u +%d.%m.%Y)" --prerelease \
+          gh release create "$etiket" --repo "$DEPO" --title "LifeOS ${ozel:+BIOS }ISO $(date -u +%d.%m.%Y)" --prerelease \
             --notes "$notlar" $parcalar "$iso.sha256" $imza
           # Yalnız en yeni ISO kalır, GitHub'da da R2'de de. Eskiler ancak yenisi yayımlandıktan sonra silinir.
-          gh release list --repo "$DEPO" --limit 100 --json tagName -q '.[].tagName' | grep '^iso-' | grep -vxF "$etiket" |
+          gh release list --repo "$DEPO" --limit 100 --json tagName -q '.[].tagName' | grep "^$on_ek-[0-9]" | grep -vxF "$etiket" |
             while read -r eski; do gh release delete "$eski" --repo "$DEPO" --yes --cleanup-tag; done
           [[ -z $tek ]] || bash "$GITHUB_WORKSPACE/tools/iso_r2.sh" --yalniz "$etiket"
           echo "ISO: https://github.com/$DEPO/releases/tag/$etiket"
