@@ -1,0 +1,52 @@
+# Gezer sürümü: Gezer (07erkanoz/gezerlinux) yeni sürümü vX.Y.Z etiketiyle yayımlar. Bu iş en yeni etiketi bulur;
+# lifeos-gezer'in PKGBUILD'inden yeniyse tools/gezer_surum.py PKGBUILD'i (sürüm, kaynak arşivinin SHA-256'sı) yazar,
+# değişiklik LifeOSLinux'a commit edilir ve "Otomatik yayın" hemen başlatılır: paket derlenip [lifeos] deposuna
+# konur, Mağaza güncellemeyi bildirir. 20 dakikada bir denetler; "gezer-surum" olayıyla hemen de başlatılabilir.
+# Kaynağı LifeOSLinux'ta depo/.github/workflows/gezer.yml.
+
+name: Gezer sürümü
+
+on:
+  repository_dispatch:
+    types: [gezer-surum]
+  schedule:
+    - cron: '13,33,53 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write    # otomatik-yayin.yml'yi başlatmak için
+  contents: read
+
+concurrency:
+  group: gezer-surum
+  cancel-in-progress: false
+
+jobs:
+  denetle:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.LIFEOS_KAYNAK || '07erkanoz/LifeOSLinux' }}
+          ref: main
+          token: ${{ secrets.LIFEOS_KAYNAK_TOKEN }}   # PKGBUILD değişikliğini LifeOSLinux'a koymak için yazma yetkili
+
+      - name: Gezer'in son sürümü
+        id: surum
+        run: |
+          python3 tools/gezer_surum.py
+          degisen=$(python3 tools/gezer_surum.py --guncelle)
+          echo "paket=$degisen" >> "$GITHUB_OUTPUT"
+
+      - name: Commit et ve yayını başlat
+        if: steps.surum.outputs.paket != ''
+        run: |
+          surum=$(sed -n 's/^pkgver=//p' packaging/lifeos-gezer/PKGBUILD)
+          git config user.name 'LifeOS paketleri'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit -q -m "lifeos-gezer $surum-1: Gezer'in yeni sürümü (v$surum)" -- packaging/lifeos-gezer/PKGBUILD
+          git push
+          # Derleme "Otomatik yayın"da: [lifeos]'tan yeni olan her paketi sırayla derletir (iki iş birbirini iptal etmesin).
+          gh workflow run otomatik-yayin.yml --repo "${{ github.repository }}"
