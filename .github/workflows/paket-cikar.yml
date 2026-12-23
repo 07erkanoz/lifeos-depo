@@ -1,0 +1,85 @@
+# Bir paketi [lifeos] deposundan bütünüyle çıkarır: paket listesinden, GitHub sürümünden ve R2'den. Geri alınamaz.
+# 23.12.2026: libdisplay-info3'ün indirdiği iki Arch paketi yanlışlıkla depoya girdi; çıkaracak bir yol yoktu.
+# LifeOSLinux'un main dalında hâlâ derlenen bir paketi çıkarmaz: saatlik yayın onu zaten geri koyardı.
+# Bu dosyanın kaynağı LifeOSLinux'ta depo/.github/workflows/paket-cikar.yml; `tools/depo_is_akisi.sh` buraya taşır.
+#
+# Başlatan: `gh workflow run paket-cikar.yml --repo 07erkanoz/lifeos-depo -f paketler="ad ad"`
+# Gerekenler: paketler.yml'deki imza anahtarı, kaynak token'ı ve R2 sırları.
+
+name: Paketi depodan çıkar
+
+on:
+  workflow_dispatch:
+    inputs:
+      paketler:
+        description: 'Çıkarılacak paketlerin tam adları, boşlukla ayrılmış'
+        required: true
+
+permissions:
+  contents: write
+
+# The package workflow changes the same files: one at a time.
+concurrency:
+  group: lifeos-depo
+  cancel-in-progress: false
+
+jobs:
+  cikar:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Araçlar
+        run: pacman -Syu --noconfirm --needed rclone github-cli python git
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.LIFEOS_KAYNAK || '07erkanoz/LifeOSLinux' }}
+          ref: main
+          token: ${{ secrets.LIFEOS_KAYNAK_TOKEN }}
+
+      - name: Listeden ve GitHub'dan çıkar
+        env:
+          ANAHTAR: ${{ secrets.LIFEOS_PAKET_ANAHTARI }}
+          PAROLA: ${{ secrets.LIFEOS_PAKET_PAROLASI }}
+          PAKETLER: ${{ inputs.paketler }}
+        run: |
+          [[ -n $ANAHTAR ]] || { echo "::error::LIFEOS_PAKET_ANAHTARI sırrı yok"; exit 1; }
+          export GNUPGHOME=$(mktemp -d); chmod 700 "$GNUPGHOME"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          umask 077; printf '%s' "$PAROLA" > "$GNUPGHOME/parola"; umask 022
+          printf 'pinentry-mode loopback\npassphrase-file %s\n' "$GNUPGHOME/parola" > "$GNUPGHOME/gpg.conf"
+          echo allow-loopback-pinentry > "$GNUPGHOME/gpg-agent.conf"
+          printf '%s\n' "$ANAHTAR" | gpg --import
+          kimlik=$(gpg --with-colons --list-secret-keys | awk -F: '/^fpr/ {print $10; exit}')
+
+          is=$RUNNER_TEMP/cikar; mkdir -p "$is"
+          gh release download depo --repo "$DEPO" --dir "$is" --pattern 'lifeos.db.tar.gz*' --pattern 'lifeos.files.tar.gz*'
+          gh release view depo --repo "$DEPO" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/dosyalar"
+          # shellcheck disable=SC2086 — the names are split on purpose; the tool refuses anything that is not a name
+          bash tools/depo_cikar.sh "$is" "$RUNNER_TEMP/dosyalar" "$kimlik" $PAKETLER > "$RUNNER_TEMP/cikan"
+          cat "$RUNNER_TEMP/cikan"
+
+          # Önce yeni liste, sonra dosyalar: listede görünen bir paket hiçbir an eksik kalmasın.
+          (cd "$is" && gh release upload depo --repo "$DEPO" --clobber \
+            lifeos.db lifeos.db.sig lifeos.db.tar.gz lifeos.db.tar.gz.sig \
+            lifeos.files lifeos.files.sig lifeos.files.tar.gz lifeos.files.tar.gz.sig)
+
+      - name: R2'den çıkar
+        env:
+          R2_HESAP: ${{ vars.R2_HESAP }}
+          R2_ERISIM_KIMLIGI: ${{ secrets.R2_ERISIM_KIMLIGI }}
+          R2_GIZLI_ANAHTAR: ${{ secrets.R2_GIZLI_ANAHTAR }}
+        run: bash tools/depo_r2.sh "$RUNNER_TEMP/cikar" "$RUNNER_TEMP/cikan"
+
+      - name: GitHub'daki dosyaları sil
+        run: |
+          while read -r dosya; do
+            gh release delete-asset depo "$dosya" --repo "$DEPO" --yes
+          done < "$RUNNER_TEMP/cikan"
