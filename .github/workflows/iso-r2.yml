@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       etiket:
-        description: "ISO sürümünün etiketi (iso-YYYYMMDD-HHMM); boşsa en yenisi"
+        description: "ISO sürümünün etiketi (iso-… ya da bios-iso-…); boşsa en yenisi"
         required: false
         default: ''
 
@@ -46,7 +46,7 @@ jobs:
           ETIKET: ${{ inputs.etiket }}
         run: |
           etiket=${ETIKET:-$(gh api "repos/$DEPO/git/matching-refs/tags/iso-" --jq '.[].ref' | sed 's|^refs/tags/||' | sort | tail -1)}
-          [[ $etiket =~ ^iso-[0-9]{8}-[0-9]{4}$ ]] || { echo "::error::Etiket iso-… değil: $etiket"; exit 1; }
+          [[ $etiket =~ ^(bios-)?iso-[0-9]{8}-[0-9]{4}$ ]] || { echo "::error::Etiket iso-… ya da bios-iso-… değil: $etiket"; exit 1; }
           echo "ETIKET=$etiket" >> "$GITHUB_ENV"
           # The runner's second disk has room for the parts and the whole image (~9 GB together).
           sudo mkdir -p /mnt/r2 && sudo chown "$USER" /mnt/r2 && cd /mnt/r2
@@ -66,5 +66,5 @@ jobs:
         run: |
           bash tools/iso_r2.sh /mnt/r2 "$ETIKET"
           # Only the newest ISO stays in R2 (as on GitHub): older ones go once the newest is in.
-          son=$(gh api "repos/$DEPO/git/matching-refs/tags/iso-" --jq '.[].ref' | sed 's|^refs/tags/||' | sort | tail -1)
+          son=$(gh api "repos/$DEPO/git/matching-refs/tags/${ETIKET%%[0-9]*}" --jq '.[].ref' | sed 's|^refs/tags/||' | sort | tail -1)
           [[ $ETIKET != "$son" ]] || bash tools/iso_r2.sh --yalniz "$ETIKET"

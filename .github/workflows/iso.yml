@@ -1,6 +1,6 @@
 # LifeOS ISO, açık paket deposunda (lifeos-depo) derlenir: GitHub açık depolarda Actions'ı ücretsiz verir, kaynak
 # (LifeOSLinux) gizli kalır. Bu dosyanın kaynağı LifeOSLinux'ta depo/.github/workflows/iso.yml; `tools/depo_is_akisi.sh`
-# buraya taşır (docs/paketler.md).
+# buraya taşır (docs/paketler.md). Yayından önce denemek için `-f deneme=true`: ISO "deneme-…" etiketine konur, hiçbir yer onu sunmaz.
 #
 # ISO, ev bağlantısına hiç uğramadan GitHub'ın makinesinde derlenir ve bu deponun "iso-…" sürümüne konur. GitHub bir
 # sürüm dosyasını en çok 2 GB kabul eder: ISO parçalara bölünür, sürüm notu Windows'ta ve Linux'ta birleştirmeyi anlatır.
@@ -9,9 +9,9 @@
 # LifeOS'un kendi paketleri (Calamares, Konsol, anahtar, temalar) imzalı [lifeos] deposundan gelir.
 #
 # Başlatan: `gh workflow run iso.yml --repo 07erkanoz/lifeos-depo -f ref=main` ya da Actions sekmesindeki düğme.
-# Özel durum, UEFI'si olmayan eski bir bilgisayar: `-f tur=bios`. ISO LifeOSLinux'un bios-tek-pc dalından derlenir
-# (ref verilmezse; o dal main'e katılmaz), "bios-iso-…" etiketiyle konur. USB Oluşturucu, lifeos.com.tr ve normal
-# ISO'nun temizliği yalnız "iso-…" etiketlerine bakar: bu ISO onların hiçbirine görünmez, R2'ye de konmaz.
+# UEFI'si olmayan eski bilgisayarlar için: `-f tur=bios` (docs/kurulum.md · Eski BIOS). Aynı kaynaktan ayrı ISO,
+# "bios-iso-…" etiketi ve R2'de en-yeni-bios.json ile. LifeOS USB Oluşturucu 0.6.0'dan beri ikisini de sunar. lifeos.com.tr
+# ve normal ISO'nun temizliği yalnız "iso-…" etiketlerine bakar. İkisi aynı anda derlenebilir.
 # Gerekenler: sır LIFEOS_KAYNAK_TOKEN (LifeOSLinux'u okuyabilen token; paketler.yml ile aynı); R2 için sırlar
 # R2_ERISIM_KIMLIGI ve R2_GIZLI_ANAHTAR, değişken R2_HESAP (Cloudflare hesap kimliği). R2 sırları yoksa ISO yalnız
 # GitHub'a konur, eskisi gibi.
@@ -26,16 +26,20 @@ on:
         required: true
         default: main
       tur:
-        description: "normal: herkesin ISO'su. bios: UEFI'siz eski bilgisayar için özel ISO (bios-tek-pc dalı)"
+        description: "normal: herkesin ISO'su. bios: UEFI'si olmayan eski bilgisayarlarınki"
         type: choice
         options: [normal, bios]
         default: normal
+      deneme:
+        description: "Yalnız denemek için: deneme-… etiketi; kimseye sunulmaz, R2'ye konmaz, yayındaki ISO yerinde kalır"
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # bu deponun sürümlerine ISO koymak için
 
 concurrency:
-  group: lifeos-iso
+  group: lifeos-iso-${{ inputs.tur }}-${{ inputs.deneme }}
   cancel-in-progress: false
 
 jobs:
@@ -64,7 +68,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ vars.LIFEOS_KAYNAK || '07erkanoz/LifeOSLinux' }}
-          ref: ${{ inputs.tur == 'bios' && inputs.ref == 'main' && 'bios-tek-pc' || inputs.ref }}
+          ref: ${{ inputs.ref }}
           token: ${{ secrets.LIFEOS_KAYNAK_TOKEN }}
 
       - name: LifeOS anahtarı
@@ -77,7 +81,7 @@ jobs:
           df -h / /mnt
 
       - name: Profil
-        run: python3 tools/prepare_profile.py --output /mnt/profil --lifeos-deposu
+        run: python3 tools/prepare_profile.py --output /mnt/profil --lifeos-deposu ${{ inputs.tur == 'bios' && '--bios' || '' }}
 
       - name: Sunucu deposu
         # LifeOS Server (docs/sunucu.md): the packages a Sunucu installation may need and the image does not hold
@@ -108,6 +112,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ inputs.ref }}
           TUR: ${{ inputs.tur }}
+          DENEME: ${{ inputs.deneme }}
           ANAHTAR: ${{ secrets.LIFEOS_PAKET_ANAHTARI }}
           PAROLA: ${{ secrets.LIFEOS_PAKET_PAROLASI }}
           R2_HESAP: ${{ vars.R2_HESAP }}
@@ -115,8 +120,9 @@ jobs:
           R2_GIZLI_ANAHTAR: ${{ secrets.R2_GIZLI_ANAHTAR }}
         run: |
           cd /mnt/cikti
-          # bios: its own tag, never "iso-…" (see the top of this file)
+          # bios: its own tag, never "iso-…": older USB Creators and the site know only that (see the top of this file)
           on_ek=iso; [[ $TUR == bios ]] && on_ek=bios-iso
+          [[ $DENEME != true ]] || on_ek=deneme-$on_ek
           etiket="$on_ek-$(date -u +%Y%m%d-%H%M)"
           iso=$(ls ./*.iso | head -1); iso=${iso#./}
           sha256sum "$iso" > "$iso.sha256"
@@ -136,7 +142,7 @@ jobs:
           fi
           # The whole image goes to R2 before GitHub: once the release is out, lifeos.com.tr links its R2 copy.
           tek=
-          if [[ $TUR != bios && -n $R2_ERISIM_KIMLIGI && -n $R2_GIZLI_ANAHTAR && -n $R2_HESAP ]]; then
+          if [[ $DENEME != true && -n $R2_ERISIM_KIMLIGI && -n $R2_GIZLI_ANAHTAR && -n $R2_HESAP ]]; then
             bash "$GITHUB_WORKSPACE/tools/iso_r2.sh" /mnt/cikti "$etiket"
             tek="https://iso.lifeos.com.tr/$etiket/$iso"
           fi
@@ -156,8 +162,8 @@ jobs:
           else
             secure="Secure Boot kapalı olmalı."
           fi
-          ozel=
-          [[ $TUR == bios ]] && ozel="**Özel ISO: UEFI'si olmayan eski bilgisayarlar için (BIOS/MBR, GRUB).** Yalnız \"Diski sil\" ile kurulur; UEFI'li bilgisayarda normal ISO'yu kullanın. USB Oluşturucu bunu indirmez: Rufus ya da dd ile yazın.
+          ozel=; DENEMEADI=; [[ $DENEME != true ]] || DENEMEADI="DENEME "
+          [[ $TUR == bios ]] && ozel="**LifeOS BIOS: UEFI desteği olmayan bilgisayarlar için (MBR, GRUB).** Yalnız \"Diski sil\" ile kurulur; UEFI'li bilgisayarda normal ISO'yu kullanın. LifeOS USB Oluşturucu'da \"LifeOS BIOS\" seçeneğidir.
 
           "
           notlar="${ozel}LifeOS geliştirme ISO'su: kaynak $REF ($kaynak), $(date -u '+%d.%m.%Y %H:%M') UTC.
@@ -177,7 +183,7 @@ jobs:
 
           Çıkan özet \`$iso.sha256\` dosyasındakiyle aynı olmalı. Sonra Rufus ile USB'ye yazın (sorarsa \"DD kipi\").
           $secure"
-          gh release create "$etiket" --repo "$DEPO" --title "LifeOS ${ozel:+BIOS }ISO $(date -u +%d.%m.%Y)" --prerelease \
+          gh release create "$etiket" --repo "$DEPO" --title "LifeOS ${DENEMEADI}${ozel:+BIOS }ISO $(date -u +%d.%m.%Y)" --prerelease \
             --notes "$notlar" $parcalar "$iso.sha256" $imza
           # Yalnız en yeni ISO kalır, GitHub'da da R2'de de. Eskiler ancak yenisi yayımlandıktan sonra silinir.
           # Silinecek eski sürüm yoksa (bir türün ilk ISO'su) grep boş döner: pipefail bunu hata saymasın.
