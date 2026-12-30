@@ -177,6 +177,16 @@ jobs:
           repository: ${{ vars.LIFEOS_KAYNAK || '07erkanoz/LifeOSLinux' }}
           ref: ${{ inputs.ref }}
           token: ${{ secrets.LIFEOS_KAYNAK_TOKEN }}
+          # tests/fixtures/donanim copies /sys and /run/udev: names like "c13:64" and "0000:00:02.0", which Windows
+          # cannot create. It is left out here, and git is told not to refuse the whole tree because of them.
+          sparse-checkout: |
+            /*
+            !/tests/fixtures/donanim/
+          sparse-checkout-cone-mode: false
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.protectNTFS
+          GIT_CONFIG_VALUE_0: 'false'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
