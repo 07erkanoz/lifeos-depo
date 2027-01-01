@@ -10,6 +10,10 @@ name: Paket listesini onar
 
 on:
   workflow_dispatch:
+    inputs:
+      haric:
+        description: 'Listeye girmeyecek dosya (ör. lifeos-ada-0.26.0-1-x86_64.pkg.tar.zst): o paketin bir önceki sürümü girer'
+        default: ''
 
 permissions:
   contents: write
@@ -44,6 +48,7 @@ jobs:
         env:
           ANAHTAR: ${{ secrets.LIFEOS_PAKET_ANAHTARI }}
           PAROLA: ${{ secrets.LIFEOS_PAKET_PAROLASI }}
+          HARIC: ${{ inputs.haric }}
         run: |
           [[ -n $ANAHTAR ]] || { echo "::error::LIFEOS_PAKET_ANAHTARI sırrı yok"; exit 1; }
           export GNUPGHOME=$(mktemp -d); chmod 700 "$GNUPGHOME"
@@ -55,7 +60,7 @@ jobs:
           kimlik=$(gpg --with-colons --list-secret-keys | awk -F: '/^fpr/ {print $10; exit}')
 
           is=$RUNNER_TEMP/onar; mkdir -p "$is/paket"
-          gh release view depo --repo "$DEPO" --json assets --jq '.assets[].name' | python3 tools/depo_eski.py --yeni > "$RUNNER_TEMP/yeni"
+          gh release view depo --repo "$DEPO" --json assets --jq '.assets[].name' | { grep -vxF -- "${HARIC:-yok}" || true; } | python3 tools/depo_eski.py --yeni > "$RUNNER_TEMP/yeni"
           [[ $(wc -l < "$RUNNER_TEMP/yeni") -ge 50 ]] || { echo "::error::Beklenenden az paket var"; exit 1; }
           desen=(); while read -r ad; do desen+=(--pattern "$ad" --pattern "$ad.sig"); done < "$RUNNER_TEMP/yeni"
           gh release download depo --repo "$DEPO" --dir "$is/paket" --skip-existing "${desen[@]}"
