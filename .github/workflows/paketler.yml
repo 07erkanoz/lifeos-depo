@@ -196,7 +196,19 @@ jobs:
           gh release view depo --repo "$DEPO" >/dev/null 2>&1 || \
             gh release create depo --repo "$DEPO" --title "LifeOS paket deposu" --latest=false \
               --notes "pacman deposu: Server = https://github.com/$DEPO/releases/download/depo"
-          gh release download depo --repo "$DEPO" --pattern 'lifeos.db.tar.gz*' --pattern 'lifeos.files.tar.gz*' || true
+          # The list of every package. Never without it: on 01.01.2027 GitHub answered 500 in the middle of an upload, the
+          # list was gone, and the next package began an empty one. R2 has the last whole one; without either this stops
+          # (depo-onar.yml makes the list anew out of the package files).
+          liste=(lifeos.db.tar.gz lifeos.db.tar.gz.sig lifeos.files.tar.gz lifeos.files.tar.gz.sig)
+          tam() { local d; for d in "${liste[@]}"; do [[ -s $d ]] || return 1; done; }
+          for _ in 1 2 3; do
+            gh release download depo --repo "$DEPO" --clobber --pattern 'lifeos.db.tar.gz*' --pattern 'lifeos.files.tar.gz*' || true
+            tam && break; sleep 10
+          done
+          if ! tam; then
+            echo "::warning::GitHub'da paket listesi eksik; R2'deki son bütün liste kullanılıyor"
+            for d in "${liste[@]}"; do curl -fsS --retry 5 -o "$d" "https://paket.lifeos.com.tr/paket/$d"; done
+          fi
 
           for paket in "$GITHUB_WORKSPACE"/packaging/${{ steps.paket.outputs.paket }}/*.pkg.tar.zst; do
             cp "$paket" .
@@ -209,8 +221,10 @@ jobs:
             rm -f "lifeos.$db.sig"  # repo-add made it a link to the .tar.gz.sig: cp would copy the file onto itself
             cp -L "lifeos.$db.tar.gz.sig" "lifeos.$db.sig"
           done
-          gh release upload depo --repo "$DEPO" --clobber ./*.pkg.tar.zst ./*.pkg.tar.zst.sig \
-            lifeos.db lifeos.db.sig lifeos.db.tar.gz lifeos.db.tar.gz.sig \
+          # --clobber deletes before it uploads: an answer of 500 in between leaves a hole, so again until all are there
+          yukle() { for _ in 1 2 3 4 5; do gh release upload depo --repo "$DEPO" --clobber "$@" && return 0; sleep 15; done; return 1; }
+          yukle ./*.pkg.tar.zst ./*.pkg.tar.zst.sig
+          yukle lifeos.db lifeos.db.sig lifeos.db.tar.gz lifeos.db.tar.gz.sig \
             lifeos.files lifeos.files.sig lifeos.files.tar.gz lifeos.files.tar.gz.sig
           rm -rf "$GNUPGHOME"
           # Her paketin en yeni üç sürümü kalır (tools/depo_eski.py): biri kullanılan, ikisi geri dönmek için.
